@@ -33,12 +33,18 @@ const machines = input.trim().split("\n").map((machineStr) => {
 });
 
 function printMatrix(mat: RationalNumber[][]) {
+    let result = "";
+
     for (let i = 0; i < mat.length; i++) {
         for (let j = 0; j < mat[i].length; j++) {
-            process.stdout.write(mat[i][j].toString().padStart(10, " "));
+            // process.stdout.write(mat[i][j].toString().padStart(10, " "));
+            result += mat[i][j].toString().padStart(8, " ");
         }
-        process.stdout.write("\n");
+        // process.stdout.write("\n");
+        result += "\n";
     }
+
+    console.log(result);
 }
 
 function pivot(
@@ -102,8 +108,9 @@ function simplexStep(tableu: RationalNumber[][], basics: number[]): boolean {
         }
     }
 
-    printMatrix(tableu);
-    console.log(`basics: ${basics}`);
+    // printMatrix(tableu);
+    // console.log(`basics: ${basics}`);
+
     console.log(`pivot at: ${enteringRow}; ${enteringCol}`);
 
     pivot(tableu, enteringRow, enteringCol);
@@ -112,11 +119,21 @@ function simplexStep(tableu: RationalNumber[][], basics: number[]): boolean {
     return true;
 }
 
-function solveMachine(machine: Machine): number {
-    const m = machine.joltages.length;
+type ExtraConstraint = {
+    values: number[];
+    equals: number;
+};
+
+function buildTableu(
+    machine: Machine,
+    extraConstraints: ExtraConstraint[] = [],
+    priceOut: boolean = true,
+): { tableu: RationalNumber[][]; basics: number[] } {
+    let m = machine.joltages.length;
     const n = machine.buttons.length;
 
-    const A = Array.from({ length: m }, (_) => {
+    const e = extraConstraints.length;
+    const A = Array.from({ length: m + e }, (_) => {
         return new Array<number>(n).fill(0);
     });
 
@@ -126,13 +143,23 @@ function solveMachine(machine: Machine): number {
         }
     }
 
-    const b = machine.joltages;
+    for (let i = 0; i < e; i++) {
+        const constraintValues = extraConstraints[i].values;
+        for (let j = 0; j < n; j++) {
+            A[1 + m + i][j] = constraintValues[j];
+        }
+    }
+
+    const b: number[] = [
+        ...machine.joltages,
+        ...extraConstraints.map((v) => v.equals),
+    ];
+
+    m = machine.joltages.length + e;
 
     /*
 
-    BUILDING THE TABLEU
-
-    | 1   1^T 999^T     0  |
+    | 1   1^T   5000^T  0  |
     | 0   A     F       b  |
 
     F - Artificial (fake) vars. Should end up being zeroes due to high cost.
@@ -145,7 +172,9 @@ function solveMachine(machine: Machine): number {
     );
 
     tableu[0][0] = new RationalNumber(1, 1);
-    // artificial variable coefficients
+    // Set high costs for the artificial variables.
+    // INCLUDING (for some reason, idk magic) the slack vars for the extra
+    // constraints (they should be zeroes).
     for (let j = 1 + n; j < 1 + n + m; j++) {
         tableu[0][j] = new RationalNumber(5000, 1);
     }
@@ -173,37 +202,119 @@ function solveMachine(machine: Machine): number {
     // Indices of the columns corresponding to the i-th unit vector in the basis.
     const basics = Array.from(new Array(m).keys(), (i) => 1 + n + i);
 
-    // printMatrix(tableu);
+    if (!priceOut) {
+        return { tableu, basics };
+    }
 
+    console.log("before pricing out");
+    printMatrix(tableu);
+
+    // Pricing out the fake basis. Somehow the algorithm doesn't work without
+    // that.
     for (let i = 0; i < m; i++) {
         pivot(tableu, i + 1, 1 + n + i);
     }
 
-    for (let i = 0; i < 12; i++) {
-        const res = simplexStep(tableu, basics);
-        if (!res) break;
+    console.log("after pricing out");
+    printMatrix(tableu);
 
-        for (let i = 0; i < 1 + m; i++) {
-            for (let j = 0; j < 1 + n + m + 1; j++) {
-                tableu[i][j].reduce();
+    return { tableu, basics };
+}
+
+function checkcSolution(
+    m: number,
+    n: number,
+    original_tableu: RationalNumber[][],
+    solution_tableu: RationalNumber[][],
+    basics: number[],
+) {
+    const values = new Array(n).fill(0);
+    for (const j of basics) {
+        for (let i = 1; i < solution_tableu.length; i++) {
+            if (solution_tableu[i][j].toNumber() === 1) {
+                values[j - 1] =
+                    solution_tableu[i][solution_tableu[0].length - 1]
+                        .toNumber();
             }
         }
     }
 
-    // printMatrix(tableu);
-    // console.log(`basics: ${basics}`);
+    for (let i = 1; i < 1 + m; i++) {
+        let sum = 0;
+        for (let j = 1; j < 1 + n; j++) {
+            sum += original_tableu[i][j].toNumber() * values[j - 1];
+        }
 
-    const res = -tableu[0][1 + n + m].toNumber();
-    return res;
+        if (
+            sum <= original_tableu[i][1 + n + m].toNumber() - 0.0001 ||
+            sum >= original_tableu[i][1 + n + m].toNumber() + 0.0001
+        ) {
+            // if (sum !== original_tableu[i][1 + n + m].toNumber()) {
+            console.log(sum);
+            console.log(original_tableu[i][1 + n + m].toNumber());
+            console.log("something wrong");
+        } else {
+            // console.log("correct");
+        }
+    }
+}
+
+function solveMachine(machine: Machine): number {
+    const m = machine.joltages.length;
+    const n = machine.buttons.length;
+
+    let { tableu, basics } = buildTableu(machine);
+
+    printMatrix(tableu);
+    console.log(`basics: ${basics}`);
+
+    while (true) {
+        const res = simplexStep(tableu, basics);
+
+        printMatrix(tableu);
+        console.log(`basics: ${basics}`);
+
+        if (!res) {
+            const solutionValue: number = -tableu[0][tableu[0].length - 1]
+                .toNumber();
+            if (Number.isInteger(solutionValue)) {
+                const { tableu: originalTableu } = buildTableu(
+                    machine,
+                    [],
+                    false,
+                );
+
+                checkcSolution(m, n, originalTableu, tableu, basics);
+
+                return solutionValue;
+            }
+
+            console.log("=====================");
+            console.log("adding constraints !!!");
+            console.log("=====================");
+
+            ({ tableu, basics } = buildTableu(machine, [
+                {
+                    values: new Array(n).fill(0),
+                    equals: Math.ceil(solutionValue),
+                },
+            ]));
+        } else {
+            for (let i = 0; i < 1 + m; i++) {
+                for (let j = 0; j < 1 + n + m + 1; j++) {
+                    tableu[i][j].reduce();
+                }
+            }
+        }
+    }
 }
 
 let sum = 0;
 for (const [i, machine] of machines.entries()) {
     const res = solveMachine(machine);
 
-
     console.log(`${i + 1}: \t ${res}`);
-    break;
+    // break;
 
     sum += res;
 }
@@ -216,5 +327,8 @@ ANSWERS
 
 16442 -- too low
 (16442.07500000027)
+
+
+16449 -- bruuuuuuuh to low
 
 */
